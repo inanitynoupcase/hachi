@@ -1126,12 +1126,14 @@ class MCPServerConnection:
 
     def _make_transport(self) -> MCPTransport:
         """Instantiate the correct transport based on ``transport_kind``."""
+        from hachi.core.mcp._oauth import resolve_oauth_headers
+
         boot_t = self.__boot_timeout
         if self.transport_kind == "sse":
             return SseTransport(
                 name=self.name,
                 url=self._url,
-                headers=self._headers,
+                headers=resolve_oauth_headers(self.name, self._headers),
                 env=self.env,
                 request_timeout_seconds=self._request_timeout_seconds,
                 boot_timeout_seconds=boot_t,
@@ -1140,7 +1142,7 @@ class MCPServerConnection:
             return HttpTransport(
                 name=self.name,
                 url=self._url,
-                headers=self._headers,
+                headers=resolve_oauth_headers(self.name, self._headers),
                 env=self.env,
                 request_timeout_seconds=self._request_timeout_seconds,
                 boot_timeout_seconds=boot_t,
@@ -1926,6 +1928,10 @@ class MCPManager:
     def health_check(self) -> list[MCPHealthStatus]:
         """Probe every registered MCP server connection with JSON-RPC ping."""
         return check_servers_health(self._servers)
+
+    def get_connection(self, server_name: str) -> MCPServerConnection | None:
+        """Return the active connection for *server_name*, or None if not connected."""
+        return self._servers.get(server_name)
 
     def shutdown(self) -> None:
         """Terminate all MCP server connections."""
