@@ -48,16 +48,16 @@ def _google_services(approver: ActionApprover | None) -> tuple[IntegrationServic
     return (GoogleIntegrationHub(approver=approver),)
 
 
-def _slack_services(_approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
+def _slack_services(approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
     from hachi.integrations.slack import SlackChat, SlackWorkspace
 
-    return (SlackChat(), SlackWorkspace())
+    return (SlackChat(approver=approver), SlackWorkspace())
 
 
-def _notion_services(_approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
+def _notion_services(approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
     from hachi.integrations.notion import NotionDatabases, NotionPages
 
-    return (NotionPages(), NotionDatabases())
+    return (NotionPages(approver=approver), NotionDatabases())
 
 
 def _github_services(approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
@@ -66,10 +66,10 @@ def _github_services(approver: ActionApprover | None) -> tuple[IntegrationServic
     return (GitHubIntegrationHub(approver=approver),)
 
 
-def _gitlab_services(_approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
+def _gitlab_services(approver: ActionApprover | None) -> tuple[IntegrationService, ...]:
     from hachi.integrations.gitlab import GitLabIntegrationHub
 
-    return (GitLabIntegrationHub(),)
+    return (GitLabIntegrationHub(approver=approver),)
 
 
 def _setup_hint(name: str) -> str:
@@ -114,8 +114,9 @@ NATIVE_INTEGRATIONS: tuple[NativeIntegration, ...] = (
         requires_scopes=("read_user", "read_api", "offline_access"),
         setup_hint=(
             "Create a GitLab OAuth application with read_user, read_api, and "
-            "offline_access scopes. Set HACHI_OAUTH_GITLAB_CLIENT_ID and "
-            "HACHI_OAUTH_GITLAB_CLIENT_SECRET, then connect GitLab in Integrations."
+            "offline_access scopes, or store a personal access token with "
+            "`hachi secrets --set gitlab_personal_token`. For self-hosted GitLab, "
+            "set HACHI_GITLAB_BASE_URL to your instance URL."
         ),
         services=_gitlab_services,
     ),

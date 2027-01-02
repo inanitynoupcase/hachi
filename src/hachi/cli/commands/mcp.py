@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+from dataclasses import asdict, replace
+from typing import TYPE_CHECKING, Any
 
 import typer
 from rich.console import Console
@@ -10,8 +13,18 @@ from rich.markup import escape
 
 from hachi.cli.first_run import _load_usable_settings
 from hachi.core.config import SettingsFileError, get_hachi_paths, remove_mcp_server_setting
-from hachi.core.mcp import configured_servers
+from hachi.core.mcp import (
+    MCPHealthStatus,
+    MCPManager,
+    MCPServerConfig,
+    config_from_node,
+    configured_servers,
+)
+from hachi.core.security import PermissionGate
 from hachi.core.storage import deleting
+
+if TYPE_CHECKING:
+    from hachi.og_engine.parser import OGNode
 
 console = Console()
 errors = Console(stderr=True)
@@ -206,3 +219,350 @@ def mcp_remove(
         f"[green]Removed[/green] {name} from {' and '.join(places)}\n"
         "[dim]Chats that are open keep it until you restart Hachi.[/dim]"
     )
+
+
+def _is_community_pack_node(source_file: str, packs_root: str) -> bool:
+    """Return True when *source_file* resides under the installed community-packs directory."""
+    if not source_file:
+        return False
+    try:
+        src = os.path.realpath(source_file)
+        root = os.path.realpath(packs_root)
+        return os.path.commonpath([src, root]) == root
+    except (OSError, ValueError):
+        return False
+
+
+def _unhealthy(name: str, error: str, transport: str = "unknown") -> MCPHealthStatus:
+    """Build a failed :class:`MCPHealthStatus` for a gated or invalid server."""
+    return MCPHealthStatus(
+        name=name,
+        healthy=False,
+        latency_ms=0.0,
+        transport=transport,
+        tool_count=0,
+        error=error,
+    )
+
+
+def _prepare_node_server(
+    node: OGNode,
+    gate: PermissionGate,
+    packs_root: str,
+    timeout: float,
+) -> MCPServerConfig | MCPHealthStatus:
+    """Validate permissions and build an :class:`MCPServerConfig` for one ``.og`` MCP node."""
+    transport_hint = str((node.config or {}).get("transport", "stdio"))
+    if node.name == "filesystem_mcp":
+        if not gate.is_mcp_filesystem_enabled():
+            return _unhealthy(node.name, "filesystem MCP disabled by permissions", transport_hint)
+        try:
+            cfg = config_from_node(node)
+        except ValueError as exc:
+            return _unhealthy(node.name, str(exc), transport_hint)
+        allowed = gate.get_allowed_paths()
+        args = (
+            ["-y", "@modelcontextprotocol/server-filesystem", *(str(p) for p in allowed)]
+            if allowed
+            else cfg.args
+        )
+        return replace(
+            cfg, args=args, boot_timeout_seconds=timeout, request_timeout_seconds=timeout
+        )
+
+    agent_authored = (node.config or {}).get("authored_by") == "agent"
+    trusted = not _is_community_pack_node(node.source_file, packs_root) and not agent_authored
+    decision = gate.is_mcp_server_allowed(node.name, trusted=trusted)
+    if not decision.allowed:
+        return _unhealthy(node.name, decision.reason, transport_hint)
+
+    try:
+        cfg = config_from_node(node)
+    except ValueError as exc:
+        return _unhealthy(node.name, str(exc), transport_hint)
+    return replace(cfg, boot_timeout_seconds=timeout, request_timeout_seconds=timeout)
+
+
+def _prepare_settings_server(
+    name: str,
+    entry: dict[str, Any],
+    gate: PermissionGate,
+    timeout: float,
+) -> MCPServerConfig | MCPHealthStatus:
+    """Parse and permission-check a ``[mcp_servers.<name>]`` TOML entry."""
+    try:
+        cfg = MCPServerConfig.from_toml_entry(name, entry)
+    except (TypeError, ValueError) as exc:
+        return _unhealthy(name, f"invalid TOML config: {exc}")
+
+    decision = gate.is_mcp_server_allowed(name, trusted=True)
+    if not decision.allowed:
+        return _unhealthy(name, decision.reason, cfg.transport)
+    return replace(cfg, boot_timeout_seconds=timeout, request_timeout_seconds=timeout)
+
+
+def _collect_health_targets(
+    timeout: float,
+    selected_server: str | None,
+) -> tuple[list[MCPServerConfig], list[MCPHealthStatus], bool]:
+    """Resolve enabled MCP targets using ``configured_servers`` precedence and the permission gate.
+
+    Returns:
+        Tuple of ``(runnable_configs, preflight_failures, matched_any)``.
+    """
+    from hachi.gateway.workspace import get_skills_dir
+    from hachi.og_engine.engine import SkillEngine
+
+    paths = get_hachi_paths()
+    skills_dir = get_skills_dir()
+    engine = SkillEngine()
+    engine.load_directory(skills_dir)
+    settings = _load_usable_settings(errors)
+    gate = PermissionGate(paths.permissions_file)
+    packs_root = str(skills_dir / "packs")
+
+    nodes = list(engine.get_nodes_by_role("mcp"))
+    nodes_by_name = {node.name: node for node in nodes}
+    enabled = [
+        srv
+        for srv in configured_servers(nodes, settings.mcp_servers)
+        if srv.enabled and (selected_server is None or srv.name == selected_server)
+    ]
+
+    runnable: list[MCPServerConfig] = []
+    failures: list[MCPHealthStatus] = []
+    for srv in enabled:
+        node = nodes_by_name.get(srv.name)
+        if node is not None:
+            outcome = _prepare_node_server(node, gate, packs_root, timeout)
+        else:
+            entry = settings.mcp_servers.get(srv.name, {})
+            outcome = _prepare_settings_server(srv.name, entry, gate, timeout)
+        if isinstance(outcome, MCPHealthStatus):
+            failures.append(outcome)
+        else:
+            runnable.append(outcome)
+    return runnable, failures, bool(enabled)
+
+
+def _render_health_report(statuses: list[MCPHealthStatus], *, as_json: bool) -> None:
+    """Render MCP health check results to stdout as JSON or Rich text."""
+    if as_json:
+        payload = {
+            "servers": [asdict(status) for status in statuses],
+            "healthy": all(status.healthy for status in statuses),
+        }
+        print(json.dumps(payload, indent=2))
+        return
+
+    console.print(f"[bold]MCP Health[/bold]  ({len(statuses)} checked)\n")
+    for status in statuses:
+        badge = "[green]healthy[/green]" if status.healthy else "[red]unhealthy[/red]"
+        detail = (
+            f"{status.latency_ms:.1f}ms, {status.tool_count} tool(s)"
+            if status.healthy
+            else escape(status.error or "unreachable")
+        )
+        console.print(
+            f"  [bold cyan]{status.name}[/bold cyan]  {badge}  "
+            f"[dim]({status.transport}) {detail}[/dim]",
+            soft_wrap=True,
+        )
+
+
+@mcp_app.command("health")
+def mcp_health(
+    server: str | None = typer.Option(
+        None, "--server", "-s", help="Check only the named MCP server."
+    ),
+    timeout: float = typer.Option(
+        5.0, "--timeout", min=0.5, help="Per-server boot and ping timeout in seconds."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit health results as JSON."),
+) -> None:
+    """Connect to enabled MCP servers and probe each with a JSON-RPC ping.
+
+    Honors the active permission gate (including ``filesystem_mcp`` and
+    community-pack or agent-authored server approval) and reports denied or
+    malformed entries as unhealthy without starting them. Exits with status 0
+    when all checked servers respond healthy, or 1 if any server is unhealthy.
+    """
+    runnable, preflight_failures, matched = _collect_health_targets(timeout, server)
+    if server is not None and not matched:
+        if as_json:
+            print(
+                json.dumps({"servers": [], "healthy": False, "error": f"Unknown server: {server}"})
+            )
+        else:
+            console.print(f"[red]Not found or disabled:[/red] {escape(server)}")
+        raise typer.Exit(1)
+
+    if not matched:
+        if as_json:
+            print(json.dumps({"servers": [], "healthy": True}, indent=2))
+        else:
+            console.print("[dim]No enabled MCP servers configured.[/dim]")
+        return
+
+    live_statuses: list[MCPHealthStatus] = []
+    if runnable:
+        manager = MCPManager()
+        try:
+            for cfg in runnable:
+                manager.setup_from_config(cfg)
+            live_statuses = manager.health_check()
+        finally:
+            manager.shutdown()
+
+    statuses = sorted([*preflight_failures, *live_statuses], key=lambda s: s.name)
+    _render_health_report(statuses, as_json=as_json)
+    if any(not status.healthy for status in statuses):
+        raise typer.Exit(1)
+
+
+_DEFAULT_OAUTH_REDIRECT_URI = "http://127.0.0.1:8789/callback"
+
+
+@mcp_app.command("auth")
+def mcp_auth(
+    name: str = typer.Argument(..., help="Configured remote MCP server name."),
+    server_url: str | None = typer.Option(
+        None, "--url", help="Remote MCP server URL (defaults to configured server URL)."
+    ),
+    client_id: str | None = typer.Option(
+        None, "--client-id", help="Pre-registered OAuth client ID (skips dynamic registration)."
+    ),
+    code: str | None = typer.Option(
+        None,
+        "--code",
+        help="Authorization code to exchange immediately (non-interactive flow).",
+    ),
+    code_verifier: str | None = typer.Option(
+        None,
+        "--code-verifier",
+        help="PKCE code_verifier matching --code.",
+    ),
+) -> None:
+    """Authenticate against a remote MCP server with OAuth 2.1 and PKCE S256."""
+    import secrets as _secrets
+
+    from hachi.core.mcp import (
+        MCPOAuthError,
+        MCPOAuthTokenStore,
+        OAuthAuthorizationRequest,
+        OAuthCodeExchangeRequest,
+        build_authorization_url,
+        discover_oauth_metadata,
+        exchange_authorization_code,
+        generate_pkce_challenge,
+        register_dynamic_client,
+    )
+
+    redirect_uri = _DEFAULT_OAUTH_REDIRECT_URI
+    resolved_url = server_url or str(
+        _load_usable_settings(errors).mcp_servers.get(name, {}).get("url", "")
+    )
+    if not resolved_url:
+        console.print(
+            f"[red]No URL configured for MCP server {escape(name)!r}.[/red] "
+            "Pass --url or configure it in settings.toml."
+        )
+        raise typer.Exit(2)
+
+    try:
+        prm, as_meta = discover_oauth_metadata(resolved_url)
+        resolved_client_id = client_id
+        client_secret: str | None = None
+        if not resolved_client_id:
+            if not as_meta.registration_endpoint:
+                raise MCPOAuthError(
+                    "Server does not advertise dynamic registration; pass --client-id."
+                )
+            resolved_client_id, client_secret = register_dynamic_client(
+                as_meta.registration_endpoint, redirect_uri
+            )
+
+        resource = prm.resource if prm is not None else resolved_url
+        if code:
+            if not code_verifier:
+                raise MCPOAuthError("--code-verifier is required when passing --code.")
+            token = exchange_authorization_code(
+                OAuthCodeExchangeRequest(
+                    token_endpoint=as_meta.token_endpoint,
+                    client_id=resolved_client_id,
+                    code=code,
+                    redirect_uri=redirect_uri,
+                    code_verifier=code_verifier,
+                    client_secret=client_secret,
+                    resource=resource,
+                )
+            )
+            MCPOAuthTokenStore().save(name, token)
+            console.print(f"[green]Stored OAuth 2.1 token for MCP server {escape(name)}.[/green]")
+            return
+
+        pkce = generate_pkce_challenge()
+        state = _secrets.token_urlsafe(24)
+        auth_url = build_authorization_url(
+            OAuthAuthorizationRequest(
+                authorization_endpoint=as_meta.authorization_endpoint,
+                client_id=resolved_client_id,
+                redirect_uri=redirect_uri,
+                pkce=pkce,
+                state=state,
+                resource=resource,
+            )
+        )
+    except MCPOAuthError as exc:
+        console.print(f"[red]OAuth error:[/red] {escape(exc.detail)}")
+        raise typer.Exit(1) from exc
+
+    console.print(f"[bold]Authorize MCP server {escape(name)}[/bold]\n")
+    console.print(f"Open: {auth_url}\n")
+    console.print(
+        "Then finish with:\n"
+        f"  [cyan]hachi mcp auth {escape(name)} --url {escape(resolved_url)} "
+        f"--client-id {escape(resolved_client_id)} --code <CODE> "
+        f"--code-verifier {pkce.code_verifier}[/cyan]"
+    )
+
+
+@mcp_app.command("auth-logout")
+def mcp_auth_logout(
+    name: str = typer.Argument(..., help="MCP server name whose OAuth token should be removed."),
+) -> None:
+    """Remove a stored OAuth 2.1 token for a remote MCP server."""
+    from hachi.core.mcp import MCPOAuthTokenStore
+
+    MCPOAuthTokenStore().delete(name)
+    console.print(f"[green]Removed stored OAuth token for MCP server {escape(name)}.[/green]")
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    allow_invoke: bool = typer.Option(
+        False,
+        "--allow-invoke",
+        help="Allow external MCP clients to execute Hachi skills via hachi_invoke_skill.",
+    ),
+    skills_dir: str | None = typer.Option(
+        None,
+        "--skills-dir",
+        help="Override the skills directory exposed over MCP.",
+    ),
+) -> None:
+    """Expose Hachi skills, memory, and durable runs as a stdio MCP server."""
+    import logging
+    from pathlib import Path
+
+    from hachi.cli.mcp_server_backend import LocalHachiMCPBackend
+    from hachi.core.mcp import HachiMCPServer
+
+    # MCP stdio owns stdout strictly for JSON-RPC frames; keep all logs on stderr.
+    logging.basicConfig(level=logging.WARNING, stream=errors.file, force=True)
+    backend = LocalHachiMCPBackend(
+        skills_dir=Path(skills_dir) if skills_dir else None,
+        allow_invoke=allow_invoke,
+    )
+    server = HachiMCPServer(backend, allow_invoke=allow_invoke)
+    server.serve_stdio()

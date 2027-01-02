@@ -54,13 +54,17 @@ _TOOLS_THAT_ASK = _words(
     "google_delete_event google_delete_task google_delete_contact "
     "github_create_issue github_update_issue github_comment_on_issue "
     "github_create_pull_request github_merge_pull_request github_comment_on_pull_request "
-    "github_create_branch github_create_or_update_file"
+    "github_review_pull_request github_create_branch github_delete_branch "
+    "github_create_or_update_file slack_send_message slack_upload_file "
+    "slack_add_reaction notion_create_page notion_append_to_page "
+    "notion_archive_page gitlab_create_merge_request gitlab_comment_on_merge_request "
+    "gitlab_merge_merge_request gitlab_create_issue gitlab_comment_on_issue"
 )
 _DELETES_BY_NAME = re.compile(
     r"delete|remove|trash|unlink|purge|erase|wipe|(^|[_-])rm(dir)?([_-]|$)", re.IGNORECASE
 )
 _DELETES_NO_FILE = _words(
-    "delete_event delete_task delete_contact delete_schedule remove_mcp_server"
+    "delete_event delete_task delete_contact delete_schedule remove_mcp_server github_delete_branch"
 )
 
 

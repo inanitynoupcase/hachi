@@ -11987,6 +11987,20 @@ The agent pays far more attention to a comment beside the function than to a doc
 - Fix: Pass `gate` into `_make_rollback_changes()`, resolve the pending checkpoint path via `CheckpointManager.peek()` when `path` is omitted, and check `gate.check_path(str(target), "write")` before calling `checkpoints.rollback()` so denied rollbacks leave both the file and checkpoint untouched.
 - Avoid: Every mutating file tool, including undo/rollback paths, must check current permissions against the resolved target path before touching disk or consuming state.
 - Locked by: `tests/test_checkpoints.py::test_rollback_changes_refuses_when_folder_was_closed`.
+### BB-1522: List-wrapped provider JSON errors dumped truncated raw JSON instead of the error message
+
+- Symptom: On HTTP 429 quota failures from Google Gemini's OpenAI-compatible endpoint (`[{"error": {"code": 429, "message": "..."}}]`), the gateway showed raw JSON truncated at 300 characters, hiding the failing model name and quota limit (`limit: 0`).
+- Root cause: `_extract_httpx_error_message` and `_find_reason` in `src/hachi/gateway/errors.py` only checked `isinstance(body, dict)`, so JSON-array error responses skipped JSON extraction and fell back to `response.text[:300]`.
+- Fix: Unwrap single-element or leading-dict JSON arrays via `_unwrap_error_body` before reading `error.message` (and `read_error`).
+- Avoid: Don't assume upstream provider JSON error bodies are always top-level objects; Gemini's OpenAI-compatible API wraps them in a JSON array.
+- Locked by: `tests/unit/gateway/test_provider_reply_errors.py::test_list_wrapped_429_error_preserves_model_and_quota_details`.
+### BB-1522: Slack and Notion write tools bypassed ActionApprover
+
+- Symptom: In `guided` tier when `permissions.ask_before.network_egress` was disabled (or when a service was built without an approver), mutating Slack tools (`slack_send_message`, `slack_upload_file`, `slack_add_reaction`) and Notion tools (`notion_create_page`, `notion_append_to_page`, `notion_archive_page`) executed outbound writes without requesting approval.
+- Root cause: `_slack_services` and `_notion_services` in `src/hachi/integrations/registry.py` ignored the session `ActionApprover`, and `SlackService` and `NotionService` had no `require_approval` gate.
+- Fix: Pass `approver` from `src/hachi/integrations/registry.py` into `SlackChat` and `NotionPages`, add fail-safe `require_approval` methods on `SlackService` and `NotionService`, gate all six mutating Slack and Notion tools before touching disk or the network, and register them in `_TOOLS_THAT_ASK` in `src/hachi/core/security/_ask_before.py`.
+- Avoid: Wire `ActionApprover` into every native integration that mutates external state, and fail safe when no approver is connected.
+- Locked by: `tests/unit/integrations/test_slack_notion_approvals.py`, `tests/integration/test_ask_before_switches.py`.
 
 <!--
 When you fix a bug: add BB-N here with a one-line Avoid rule, link the locking test, and (if the constraint is subtle) drop a comment next to the code itself.

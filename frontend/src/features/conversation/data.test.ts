@@ -18,7 +18,14 @@ import { ApiError } from '../../lib/data/client';
 import { getLiveSessionId } from '../../lib/data/domains/chat';
 import type { ChatMessage } from '../../lib/data/types';
 import { useStore } from '../../lib/store/store';
-import { deleteConversation, editMessage, loadTaughtFacts } from './data';
+import {
+  deleteConversation,
+  editMessage,
+  forkConversation,
+  loadSessionTurnRatings,
+  loadTaughtFacts,
+  rateTurnInteraction,
+} from './data';
 
 const LEFT = { id: 'other', title: 'Another one', ended_at: '2026-10-28' };
 
@@ -253,5 +260,78 @@ describe('editMessage', () => {
     await done;
 
     expect(useStore.getState().messages).toBe(other);
+  });
+});
+
+describe('inline turn ratings', () => {
+  it('loads session interactions keyed by turn id and ignores rows without turn_id', async () => {
+    get.mockResolvedValue({
+      interactions: [
+        { id: 'ix-1', session_id: 'sess-1', turn_id: 'turn-1', rating: 'up' },
+        { id: 'ix-2', session_id: 'sess-1', turn_id: 'turn-2', rating: 'down' },
+        { id: 'ix-3', session_id: 'sess-1', turn_id: 'turn-3', rating: null },
+        { id: 'ix-legacy', session_id: 'sess-1', turn_id: null, rating: 'up' },
+      ],
+    });
+
+    const map = await loadSessionTurnRatings('sess-1');
+
+    expect(get).toHaveBeenCalledWith('/interactions', { session_id: 'sess-1', limit: 500 });
+    expect(map).toEqual({
+      'turn-1': { id: 'ix-1', rating: 'up' },
+      'turn-2': { id: 'ix-2', rating: 'down' },
+      'turn-3': { id: 'ix-3', rating: null },
+    });
+  });
+
+  it('returns an empty map when loading session interactions fails', async () => {
+    get.mockRejectedValue(new ApiError('Offline', 0, 'network_error'));
+    expect(await loadSessionTurnRatings('sess-1')).toEqual({});
+  });
+
+  it('saves a rating via PUT /interactions/{id}/rating and shows a toast', async () => {
+    send.mockResolvedValue({ ok: true });
+
+    expect(await rateTurnInteraction('ix/1', 'up')).toBe(true);
+    expect(send).toHaveBeenCalledWith('PUT', '/interactions/ix%2F1/rating', { rating: 'up' });
+    expect(toastMessages()).toContain('Rating saved');
+  });
+
+  it('reports failure cleanly when rating save fails', async () => {
+    send.mockRejectedValue(new ApiError('Not found', 404));
+
+    expect(await rateTurnInteraction('ix-missing', 'down')).toBe(false);
+    expect(toastMessages()).toContain('Failed to save rating');
+  });
+});
+
+describe('forkConversation', () => {
+  it('posts to /sessions/{id}/fork, reloads sessions, and switches to the fork', async () => {
+    const switchSession = vi.fn();
+    useStore.setState({ switchSession });
+    send.mockResolvedValue({
+      session_id: 'forked-1',
+      source_session_id: 'a/b',
+      title: 'Fork: Chat',
+      message_count: 2,
+      turn_count: 1,
+    });
+    get.mockResolvedValue([{ id: 'forked-1', title: 'Fork: Chat', ended_at: null }, LEFT]);
+
+    const created = await forkConversation('a/b', 'aaaa0001');
+
+    expect(created).toBe('forked-1');
+    expect(send).toHaveBeenCalledWith('POST', '/sessions/a%2Fb/fork', {
+      up_to_turn_id: 'aaaa0001',
+    });
+    expect(switchSession).toHaveBeenCalledWith('forked-1');
+    expect(toastMessages()).toContain('Conversation forked');
+  });
+
+  it('reports gateway errors cleanly and returns null', async () => {
+    send.mockRejectedValue(new ApiError('Turn not found', 404));
+
+    expect(await forkConversation('sess-1', 'deadbeef')).toBeNull();
+    expect(toastMessages()).toContain('Turn not found');
   });
 });
