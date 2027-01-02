@@ -49,10 +49,12 @@ if TYPE_CHECKING:
         register_dynamic_client,
         resolve_oauth_headers,
     )
+    from hachi.core.mcp._server import MCP_PROTOCOL_VERSION, HachiMCPServer, MCPServerBackend
 
 _EXPORTS = {
     "AuthorizationServerMetadata": "_oauth",
     "ConfiguredServer": "_configured_servers",
+    "HachiMCPServer": "_server",
     "MCPCapabilityError": "_capabilities",
     "MCPHealthStatus": "_health",
     "MCPManager": "_client",
@@ -65,7 +67,9 @@ _EXPORTS = {
     "MCPPromptResult": "_capabilities",
     "MCPResource": "_capabilities",
     "MCPResourceContent": "_capabilities",
+    "MCPServerBackend": "_server",
     "MCPServerConfig": "_client",
+    "MCP_PROTOCOL_VERSION": "_server",
     "OAuthAuthorizationRequest": "_oauth",
     "OAuthCodeExchangeRequest": "_oauth",
     "PKCEChallenge": "_oauth",
@@ -88,6 +92,7 @@ _EXPORTS = {
 __all__ = [
     "AuthorizationServerMetadata",
     "ConfiguredServer",
+    "HachiMCPServer",
     "MCPCapabilityError",
     "MCPHealthStatus",
     "MCPManager",
@@ -100,7 +105,9 @@ __all__ = [
     "MCPPromptResult",
     "MCPResource",
     "MCPResourceContent",
+    "MCPServerBackend",
     "MCPServerConfig",
+    "MCP_PROTOCOL_VERSION",
     "OAuthAuthorizationRequest",
     "OAuthCodeExchangeRequest",
     "PKCEChallenge",
