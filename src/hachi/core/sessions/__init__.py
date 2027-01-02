@@ -15,6 +15,7 @@ from hachi.core._lazy_exports import lazy_exports
 
 if TYPE_CHECKING:
     from hachi.core.sessions._forgotten import ERASED
+    from hachi.core.sessions._fork import ForkedSession, SessionForkError, fork_session
     from hachi.core.sessions._receipt_models import (
         ActionError,
         ActionResult,
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
 _EXPORTS = {
     "ATTACHED_FILE": "_turn_search",
     "ERASED": "_forgotten",
+    "ForkedSession": "_fork",
     "RECEIPT_REDACTION_VERSION": "_receipt_redaction",
     "RECEIPT_SCHEMA_VERSION": "_receipt_redaction",
     "RESUMED_TASK": "_turn_search",
@@ -74,6 +76,7 @@ _EXPORTS = {
     "ReceiptStore": "_receipts",
     "ReopenedSession": "_session_links",
     "SavedSession": "_session_links",
+    "SessionForkError": "_fork",
     "SessionStore": "_store",
     "StateSnapshot": "_receipt_redaction",
     "Turn": "_turn_search",
@@ -87,6 +90,7 @@ _EXPORTS = {
     "bounded_snapshot": "_receipt_redaction",
     "compute_input_hash": "_receipt_redaction",
     "fallback_title": "_titler",
+    "fork_session": "_fork",
     "generate_title": "_titler",
     "new_check_id": "_receipt_redaction",
     "new_receipt_id": "_receipt_redaction",
@@ -105,6 +109,7 @@ __all__ = [
     "ApprovalRecord",
     "CostRecord",
     "EvidenceRef",
+    "ForkedSession",
     "Period",
     "PolicyRecord",
     "Receipt",
@@ -113,6 +118,7 @@ __all__ = [
     "ReceiptStore",
     "ReopenedSession",
     "SavedSession",
+    "SessionForkError",
     "SessionStore",
     "StateSnapshot",
     "Turn",
@@ -126,6 +132,7 @@ __all__ = [
     "bounded_snapshot",
     "compute_input_hash",
     "fallback_title",
+    "fork_session",
     "generate_title",
     "new_check_id",
     "new_receipt_id",

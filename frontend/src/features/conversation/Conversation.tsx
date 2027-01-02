@@ -41,6 +41,7 @@ import { SessionPicker } from './components/SessionPicker';
 import { StarterButton } from './components/StarterButton';
 import {
   editMessage,
+  forkConversation,
   loadSessionTurnRatings,
   openPastConversation,
   rateTurnInteraction,
@@ -124,6 +125,25 @@ export function Conversation({
   const turnRatingsRef = useRef(turnRatings);
   turnRatingsRef.current = turnRatings;
   const ratingSessionId = pastId ?? activeSessionId ?? null;
+  const [forking, setForking] = useState(false);
+  const forkSessionId = pastId ?? activeSessionId ?? getLiveSessionId();
+  const forkSessionRef = useRef(forkSessionId);
+  forkSessionRef.current = forkSessionId;
+  const forkingRef = useRef(forking);
+  forkingRef.current = forking;
+
+  const handleForkTurn = useCallback(
+    (turnId: string) => {
+      const targetId = forkSessionRef.current;
+      if (!targetId || forkingRef.current) return;
+      setForking(true);
+      void forkConversation(targetId, turnId).then((createdId) => {
+        setForking(false);
+        if (createdId && sessionParam) void navigate({ to: '/' });
+      });
+    },
+    [navigate, sessionParam],
+  );
 
   // The transcript is intentionally NOT virtualized. Messages are hard-capped at
   // 400 (store.capMessages), a safe DOM size, and a dynamic virtualizer's
@@ -475,6 +495,12 @@ export function Conversation({
                         rating={turnRating?.rating ?? null}
                         ratingPending={rateTurnId ? pendingRatings.has(rateTurnId) : false}
                         onRate={turnRating ? handleRateTurn : undefined}
+                        onFork={
+                          dataMode === 'live' && !streaming && forkSessionId
+                            ? handleForkTurn
+                            : undefined
+                        }
+                        forkPending={forking}
                       />
                     </div>
                   );

@@ -12,7 +12,6 @@ import { copyText } from '../../../lib/ui/clipboard';
 import { fmtRelative } from '../../../lib/ui/format';
 import { attMeta } from '../attachments';
 import type { TurnRating } from '../data';
-import { ActionCardRow } from './ActionCardRow';
 import { MessageEditor } from './MessageEditor';
 import styles from './MessageItem.module.css';
 import { RoutineCard } from './RoutineCard';
@@ -34,6 +33,10 @@ interface MessageItemProps {
   ratingPending?: boolean;
   /** Called with this reply's turn id and rating when the user rates it. */
   onRate?: (turnId: string, rating: TurnRating) => void;
+  /** Set when you can fork the conversation from this reply's turn. */
+  onFork?: (turnId: string) => void;
+  /** True while a fork request is already running. */
+  forkPending?: boolean;
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -80,6 +83,8 @@ export const MessageItem = memo(function MessageItem({
   rating,
   ratingPending = false,
   onRate,
+  onFork,
+  forkPending = false,
 }: MessageItemProps) {
   const [editing, setEditing] = useState(false);
   // When Edit stops being offered (Hachi starts replying), the open editor closes for good.
@@ -169,6 +174,7 @@ export const MessageItem = memo(function MessageItem({
     const answer = reason ? msg.text.slice(0, -reason.length).trimEnd() : msg.text;
     const rateTurnId = msg.replyTurn?.id ?? null;
     const canRate = Boolean(onRate && rateTurnId);
+    const forkTurnId = msg.replyTurn?.id ?? null;
 
     return (
       <div className={styles.hachiMessage}>
@@ -193,7 +199,7 @@ export const MessageItem = memo(function MessageItem({
             {showCursor && <StreamingCursor />}
           </div>
 
-          {/* action row: [Copy] [Listen] [Good] [Bad] · timestamp */}
+          {/* action row: [Copy] [Listen] [Good] [Bad] [Fork] · timestamp */}
           {!showCursor && msg.text && !isError && (
             <div className={styles.actions}>
               <CopyButton text={msg.text} />
@@ -239,6 +245,20 @@ export const MessageItem = memo(function MessageItem({
                     <Icon name="thumbs-down" size={16} />
                   </button>
                 </>
+              )}
+              {onFork && forkTurnId && (
+                <button
+                  type="button"
+                  className={['hachi-ghost-icon-btn-bg', styles.iconButton, styles.copyButtonIdle]
+                    .filter(Boolean)
+                    .join(' ')}
+                  disabled={forkPending}
+                  onClick={() => onFork(forkTurnId)}
+                  title="Fork conversation"
+                  aria-label="Fork conversation"
+                >
+                  <Icon name="git-branch" size={16} />
+                </button>
               )}
               {msg.ts && (
                 <time
