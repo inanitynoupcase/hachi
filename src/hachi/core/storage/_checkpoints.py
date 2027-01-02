@@ -17,7 +17,19 @@ import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def _find_latest_index(index: list[dict[str, Any]], target_resolved: str | None) -> int | None:
+    """Return the index of the most recent matching checkpoint record, or None."""
+    for i in range(len(index) - 1, -1, -1):
+        if target_resolved is not None and index[i]["path"] != target_resolved:
+            continue
+        return i
+    return None
 
 
 class CheckpointManager:
@@ -78,47 +90,51 @@ class CheckpointManager:
             self._save_index(index)
             return snap_id
 
-    def peek(self, path: str | Path | None = None) -> dict[str, Any] | None:
-        """Return the most recent matching checkpoint record without consuming it."""
+    def rollback(
+        self,
+        path: str | Path | None = None,
+        *,
+        authorize: Callable[[Path, Literal["write", "delete"]], str | None] | None = None,
+    ) -> dict[str, Any]:
+        """Restore (and consume) the most recent snapshot, optionally for one path.
+
+        When *authorize* is given, it runs under the checkpoint lock against the
+        selected path and operation (``"write"`` for restore, ``"delete"`` for
+        removing a created file) before disk or the index changes. Returning a
+        denial string aborts the rollback without consuming the checkpoint.
+        """
         with self._lock:
             index = self._load_index()
             target_resolved = str(Path(path).resolve()) if path is not None else None
-            for record in reversed(index):
-                if target_resolved is not None and record["path"] != target_resolved:
-                    continue
-                return dict(record)
-        return None
+            match_idx = _find_latest_index(index, target_resolved)
+            if match_idx is None:
+                return {"status": "no_checkpoint", "path": str(path) if path else None}
 
-    def rollback(self, path: str | Path | None = None) -> dict[str, Any]:
-        """Restore (and consume) the most recent snapshot, optionally for one path."""
-        with self._lock:
-            index = self._load_index()
-            target_resolved = str(Path(path).resolve()) if path is not None else None
+            record = index[match_idx]
+            file_path = Path(record["path"])
+            will_restore = bool(record["existed"] and record["content_ref"])
+            operation: Literal["write", "delete"] = "write" if will_restore else "delete"
+            if authorize is not None:
+                denial = authorize(file_path, operation)
+                if denial is not None:
+                    return {"status": "denied", "path": str(file_path), "reason": denial}
 
-            for i in range(len(index) - 1, -1, -1):
-                record = index[i]
-                if target_resolved is not None and record["path"] != target_resolved:
-                    continue
+            if will_restore:
+                snap_file = self._snaps_dir / record["content_ref"]
+                if snap_file.exists():
+                    file_path.parent.mkdir(parents=True, exist_ok=True)
+                    file_path.write_bytes(snap_file.read_bytes())
+                    snap_file.unlink(missing_ok=True)
+                outcome = "restored"
+            else:
+                # File was created by the agent (didn't exist before), so undo = delete.
+                if file_path.exists():
+                    file_path.unlink()
+                outcome = "removed"
 
-                file_path = Path(record["path"])
-                if record["existed"] and record["content_ref"]:
-                    snap_file = self._snaps_dir / record["content_ref"]
-                    if snap_file.exists():
-                        file_path.parent.mkdir(parents=True, exist_ok=True)
-                        file_path.write_bytes(snap_file.read_bytes())
-                        snap_file.unlink(missing_ok=True)
-                    outcome = "restored"
-                else:
-                    # File was created by the agent (didn't exist before), so undo = delete.
-                    if file_path.exists():
-                        file_path.unlink()
-                    outcome = "removed"
-
-                index.pop(i)
-                self._save_index(index)
-                return {"status": outcome, "path": str(file_path)}
-
-        return {"status": "no_checkpoint", "path": str(path) if path else None}
+            index.pop(match_idx)
+            self._save_index(index)
+            return {"status": outcome, "path": str(file_path)}
 
     def count(self) -> int:
         with self._lock:

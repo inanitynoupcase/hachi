@@ -14,7 +14,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from hachi.core.agent import ToolRegistry, take_time
 from hachi.core.llm import repair_text
@@ -325,17 +325,20 @@ def _make_rollback_changes(
         except UnusableNameError as exc:
             return f"Error: {exc}"
         if gate is not None:
-            if target is None:
-                pending = checkpoints.peek()
-                if pending is None:
-                    return "Nothing to roll back."
-                target = Path(pending["path"])
-            # Check current folder permissions before mutating or consuming checkpoints (BB-1522).
-            verdict = gate.check_path(str(target), "write")
-            if not verdict.allowed:
-                return f"Permission Denied: {verdict.reason}"
-        result = checkpoints.rollback(target)
+
+            def _authorize(file_path: Path, operation: Literal["write", "delete"]) -> str | None:
+                # Check current folder permissions under the checkpoint lock (BB-1523).
+                verdict = gate.check_path(str(file_path), operation)
+                if not verdict.allowed:
+                    return f"Permission Denied: {verdict.reason}"
+                return None
+
+            result = checkpoints.rollback(target, authorize=_authorize)
+        else:
+            result = checkpoints.rollback(target)
         status = result.get("status")
+        if status == "denied":
+            return str(result["reason"])
         if status == "restored":
             return f"Restored previous version of {result['path']}."
         if status == "removed":

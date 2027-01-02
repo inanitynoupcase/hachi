@@ -11980,13 +11980,6 @@ The agent pays far more attention to a comment beside the function than to a doc
 - Avoid: Always bound captured stdout and stderr from subprocesses before returning them to the agent loop.
 - Locked by: `tests/test_sandbox_backend.py::TestContainerSandboxExecutor::test_large_stdout_and_stderr_are_capped`.
 
-### BB-1522: `rollback_changes` bypassed the permission gate after a folder was closed
-
-- Symptom: Closing or blocking a folder in `device-permissions.og` after Hachi wrote or created a file there still allowed `rollback_changes` to overwrite or remove that file.
-- Root cause: `_make_rollback_changes()` in `src/hachi/tools/os_tools.py` never received `gate` and called `checkpoints.rollback()` without checking `gate.check_path(..., "write")`.
-- Fix: Pass `gate` into `_make_rollback_changes()`, resolve the pending checkpoint path via `CheckpointManager.peek()` when `path` is omitted, and check `gate.check_path(str(target), "write")` before calling `checkpoints.rollback()` so denied rollbacks leave both the file and checkpoint untouched.
-- Avoid: Every mutating file tool, including undo/rollback paths, must check current permissions against the resolved target path before touching disk or consuming state.
-- Locked by: `tests/test_checkpoints.py::test_rollback_changes_refuses_when_folder_was_closed`.
 ### BB-1522: List-wrapped provider JSON errors dumped truncated raw JSON instead of the error message
 
 - Symptom: On HTTP 429 quota failures from Google Gemini's OpenAI-compatible endpoint (`[{"error": {"code": 429, "message": "..."}}]`), the gateway showed raw JSON truncated at 300 characters, hiding the failing model name and quota limit (`limit: 0`).
@@ -12001,6 +11994,14 @@ The agent pays far more attention to a comment beside the function than to a doc
 - Fix: Pass `approver` from `src/hachi/integrations/registry.py` into `SlackChat` and `NotionPages`, add fail-safe `require_approval` methods on `SlackService` and `NotionService`, gate all six mutating Slack and Notion tools before touching disk or the network, and register them in `_TOOLS_THAT_ASK` in `src/hachi/core/security/_ask_before.py`.
 - Avoid: Wire `ActionApprover` into every native integration that mutates external state, and fail safe when no approver is connected.
 - Locked by: `tests/unit/integrations/test_slack_notion_approvals.py`, `tests/integration/test_ask_before_switches.py`.
+
+### BB-1523: `rollback_changes` bypassed the permission gate and delete checks
+
+- Symptom: Closing or blocking a folder in `device-permissions.og` (or disabling `allow_delete`) after Hachi wrote or created a file there still allowed `rollback_changes` to overwrite or remove that file.
+- Root cause: `_make_rollback_changes()` in `src/hachi/tools/os_tools.py` never received `gate` and called `checkpoints.rollback()` without checking current permissions (`"write"` for restore, `"delete"` for removing a created file) against the selected record under the checkpoint lock.
+- Fix: Pass `gate` into `_make_rollback_changes()` and authorize the selected record inside `CheckpointManager.rollback()` under `self._lock` via an optional `authorize(path, operation)` callback (`"write"` when restoring, `"delete"` when unlinking a newly created file) so denied rollbacks leave disk and checkpoints untouched without a separate `peek()` lock or `dict[str, Any]` return.
+- Avoid: Every mutating file tool, including undo/rollback paths, must check the matching current permission atomically under the same lock before touching disk or consuming state.
+- Locked by: `tests/test_checkpoints.py::test_rollback_changes_refuses_when_folder_was_closed`, `tests/test_checkpoints.py::test_rollback_changes_refuses_removing_created_file_when_delete_is_disabled`, `tests/test_checkpoints.py::test_rollback_changes_refuses_blocked_folder_for_created_file`, `tests/test_checkpoints.py::test_rollback_authorize_runs_atomically_under_lock`.
 
 <!--
 When you fix a bug: add BB-N here with a one-line Avoid rule, link the locking test, and (if the constraint is subtle) drop a comment next to the code itself.
